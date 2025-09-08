@@ -1,0 +1,379 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>GnomeGame</title>
+  <style>
+    :root { --bg: #f7f7f7; --fg: #222; --muted:#9aa0a6; --accent:#4f46e5; }
+    html, body { height: 100%; margin: 0; background: var(--bg); color: var(--fg); font-family: system-ui, -apple-system, Segoe UI, Roboto, Ubuntu, Cantarell, "Helvetica Neue", Arial, "Noto Sans", "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol"; }
+    .wrap { display:flex; align-items:center; justify-content:center; height:100%; }
+    .frame { width:min(900px, 96vw); background:#fff; border:1px solid #e5e7eb; border-radius:16px; box-shadow: 0 8px 24px rgba(0,0,0,.06); padding: clamp(8px, 2vw, 16px); }
+    .topbar { display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:8px; }
+    .title { font-weight:700; letter-spacing:.2px; font-size:clamp(14px, 2.4vw, 16px); display:flex; align-items:center; gap:.5rem; }
+    .title .gnome { filter: drop-shadow(0 2px 0 rgba(0,0,0,.05)); }
+    .btns { display:flex; gap:8px; }
+    button { appearance:none; border:1px solid #e5e7eb; background:#fff; padding:8px 12px; border-radius:12px; cursor:pointer; font-weight:600; }
+    button:hover { border-color:#d1d5db; }
+#canvas {
+  width:100%;
+  height: clamp(180px, 38vw, 320px);
+  display:block;
+ 
+  background: url("./images/pixel-forest.jpg") center / cover no-repeat; /* ✅ add this */
+  border-radius:12px;
+  border:1px dashed #e5e7eb;
+}
+
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="frame">
+      <div class="topbar">
+        <div class="title"><span class="gnome">🧙‍♂️</span> Gnome game</div>
+        <div class="btns">
+          <button id="btnStart" title="Start / Restart (Space)">Start</button>
+          <button id="btnPause" title="Pause (P)">Pause</button>
+        </div>
+      </div>
+      <canvas id="canvas" width="900" height="300" aria-label="Gnome Runner game area"></canvas>
+      <div class="hint">Press <b>Space</b> / <b>↑</b> or tap to jump. Hold for a higher jump. Press <b>P</b> to pause. Avoid obstacles!</div>
+    </div>
+  </div>
+
+<script>
+(() => {
+
+    // --- Player Image
+const playerImg = new Image();
+playerImg.src = "./images/player.png";
+
+
+
+
+  const canvas = document.getElementById('canvas');
+  const ctx = canvas.getContext('2d');
+  // --- Mushroom images
+const mushroomImgs = [];
+["./images/mushroom1.png", "./images/mushroom2.png"].forEach(src => {
+  const img = new Image();
+  img.src = src;
+  mushroomImgs.push(img);
+});
+
+  const startBtn = document.getElementById('btnStart');
+  const pauseBtn = document.getElementById('btnPause');
+
+  // --- Device pixel ratio crispness
+  function fitCanvasToDisplay(){
+    const rect = canvas.getBoundingClientRect();
+    const ratio = Math.min(window.devicePixelRatio || 1, 2);
+    canvas.width = Math.round(rect.width * ratio);
+    canvas.height = Math.round(rect.height * ratio);
+    ctx.setTransform(ratio, 0, 0, ratio, 0, 0); // logical units = CSS pixels
+  }
+  fitCanvasToDisplay();
+  addEventListener('resize', fitCanvasToDisplay);
+
+  // --- Game constants
+  const G = 0.9; // gravity
+  const JUMP_VELOCITY = -11.5; // initial jump impulse
+  const MAX_HOLD_FRAMES = 12; // variable jump height while key held
+  const GROUND_Y = () => canvas.height / (window.devicePixelRatio||1) - 40; // baseline ground
+
+  const state = {
+    playing: false,
+    paused: false,
+    gameOver: false,
+    speed: 6,
+    dist: 0,
+    score: 0,
+    hiscore: Number(localStorage.getItem('gnome_hiscore')||0),
+    obstacles: [],
+    clouds: [],
+    birds: [],
+    t: 0,
+  };
+
+  // --- Player
+  const player = {
+    x: 60,
+    y: 0,
+    w: 28,
+    h: 34,
+    vy: 0,
+    grounded: true,
+    jumping: false,
+    jumpHoldFrames: 0,
+    blinkPhase: 0,
+  };
+  function resetPlayer(){
+    player.y = GROUND_Y() - player.h;
+    player.vy = 0;
+    player.grounded = true;
+    player.jumping = false;
+    player.jumpHoldFrames = 0;
+    player.blinkPhase = 0;
+  }
+
+  // --- Entities
+function spawnMushroom(){
+  const sizes = [
+    {w:44,h:45}, {w:52,h:55}, {w:60,h:65}
+  ];
+  const s = sizes[Math.floor(Math.random()*sizes.length)];
+
+  const img = mushroomImgs[Math.floor(Math.random() * mushroomImgs.length)];
+
+  state.obstacles.push({ 
+    x: canvas.width/(window.devicePixelRatio||1) + 20, 
+    y: GROUND_Y() - s.h, 
+    w:s.w, h:s.h, 
+    type:'mushroom',
+    img: img
+  });
+}
+
+
+  function spawnBird(){
+    const heights = [GROUND_Y()-80, GROUND_Y()-120];
+    const y = heights[Math.floor(Math.random()*heights.length)];
+    state.birds.push({ x: canvas.width/(window.devicePixelRatio||1) + 20, y, w:32, h:20, flap:0, type:'bird' });
+  }
+  function spawnCloud(){
+    state.clouds.push({ x: canvas.width/(window.devicePixelRatio||1)+10, y: 30 + Math.random()*80, w: 40+Math.random()*40, h: 14+Math.random()*6, speed: 1+Math.random()*0.5 });
+  }
+
+  // --- Input
+  let jumpKeyDown = false;
+  function wantJump(){ return !state.gameOver && state.playing; }
+  function onPress(){
+    if(state.gameOver){ startGame(); return; }
+    if(!state.playing){ startGame(); return; }
+    if(!jumpKeyDown && player.grounded && wantJump()){
+      player.vy = JUMP_VELOCITY;
+      player.grounded = false;
+      player.jumping = true;
+      player.jumpHoldFrames = 0;
+    }
+    jumpKeyDown = true;
+  }
+  function onRelease(){
+    jumpKeyDown = false;
+    player.jumping = false;
+  }
+
+  addEventListener('keydown', (e)=>{
+    if(e.code === 'Space' || e.code === 'ArrowUp'){ e.preventDefault(); onPress(); }
+    if(e.key === 'p' || e.key === 'P'){ togglePause(); }
+  });
+  addEventListener('keyup', (e)=>{
+    if(e.code === 'Space' || e.code === 'ArrowUp'){ e.preventDefault(); onRelease(); }
+  });
+  canvas.addEventListener('pointerdown', onPress);
+  addEventListener('pointerup', onRelease);
+
+  startBtn.onclick = () => startGame();
+  pauseBtn.onclick = () => togglePause();
+
+  function startGame(){
+    state.playing = true; state.paused = false; state.gameOver = false;
+    state.speed = 6; state.dist = 0; state.score = 0; state.obstacles = []; state.clouds = []; state.birds = []; state.t=0;
+    resetPlayer();
+    for(let i=0;i<3;i++) spawnCloud();
+  }
+  function togglePause(){
+    if(!state.playing || state.gameOver) return;
+    state.paused = !state.paused;
+  }
+
+  // --- Update
+  function update(){
+    if(!state.playing || state.paused) return;
+    state.t++;
+    // Speed scaling
+    state.speed += 0.0009; // gradual speed up
+    state.dist += state.speed;
+    // Cloud drift
+    state.clouds.forEach(c => c.x -= c.speed);
+    if(state.t % 180 === 0) spawnCloud();
+    state.clouds = state.clouds.filter(c => c.x + c.w > -10);
+
+    // Spawn obstacles
+ if (
+  state.obstacles.length === 0 || 
+  (state.obstacles[state.obstacles.length-1].x < (canvas.width/(window.devicePixelRatio||1) - 420 - Math.random()*200))
+){
+  spawnMushroom();
+  if(state.score > 150 && Math.random() < 0.3){ spawnBird(); }
+}
+
+
+    // Move obstacles
+    state.obstacles.forEach(o => o.x -= state.speed);
+    state.obstacles = state.obstacles.filter(o => o.x + o.w > -10);
+
+    // Birds
+    state.birds.forEach(b => { b.x -= state.speed*1.15; b.flap += 0.2; });
+    state.birds = state.birds.filter(b => b.x + b.w > -10);
+
+    // Player physics
+    if(jumpKeyDown && player.jumping && player.jumpHoldFrames < MAX_HOLD_FRAMES){
+      player.vy += -0.9; // extra lift while holding
+      player.jumpHoldFrames++;
+    }
+
+    player.vy += G; // gravity
+    player.y += player.vy;
+
+    // Ground collision
+    const gy = GROUND_Y();
+    if(player.y >= gy - player.h){
+      player.y = gy - player.h;
+      player.vy = 0;
+      player.grounded = true;
+      player.jumping = false;
+    } else {
+      player.grounded = false;
+    }
+
+    // Scoring
+    state.score += 0.1 + state.speed*0.005;
+
+    // Collisions
+    const hit = (a,b) => !(a.x+a.w < b.x || a.x > b.x+b.w || a.y+a.h < b.y || a.y > b.y+b.h);
+    const box = { x: player.x+4, y: player.y+2, w: player.w-8, h: player.h-4 };
+    for(const o of state.obstacles){ if(hit(box,o)) return gameOver(); }
+    for(const b of state.birds){ if(hit(box,b)) return gameOver(); }
+  }
+
+  function gameOver(){
+    state.gameOver = true; state.playing = false; state.paused = false;
+    state.hiscore = Math.max(state.hiscore, Math.floor(state.score));
+    localStorage.setItem('gnome_hiscore', state.hiscore);
+  }
+
+  // --- Draw helpers
+function drawGround(){
+  const gy = GROUND_Y();
+
+  // dark green strip for grass base
+  ctx.fillStyle = '#1e3d24'; // deep forest green
+  ctx.fillRect(0, gy, canvas.width, canvas.height - gy);
+
+  // lighter edge (grass top highlight)
+  ctx.fillStyle = '#2f5d35'; 
+  ctx.fillRect(0, gy, canvas.width, 4);
+
+  // soil strip
+  ctx.fillStyle = '#0f1a10';
+  ctx.fillRect(0, gy + 16, canvas.width, canvas.height - (gy + 16));
+}
+
+
+  function drawCloud(c){
+    ctx.fillStyle = '#eef2ff';
+    roundedRect(c.x, c.y, c.w, c.h, 8);
+    ctx.fill();
+  }
+
+function drawMushroom(o){
+  if (o.img && o.img.complete) {
+    ctx.drawImage(o.img, o.x, o.y, o.w, o.h);
+  } else {
+    // fallback if image not loaded yet
+    ctx.fillStyle = '#dc2626';
+    ctx.fillRect(o.x, o.y, o.w, o.h);
+  }
+}
+
+
+
+
+
+
+  function drawBird(b){
+    ctx.fillStyle = '#111827';
+    const flap = Math.sin(b.flap)*6;
+    roundedRect(b.x, b.y, b.w, b.h, 4); ctx.fill();
+    ctx.beginPath(); ctx.moveTo(b.x+4, b.y+6); ctx.lineTo(b.x-10, b.y+6+flap); ctx.lineTo(b.x+4, b.y+9); ctx.fill();
+  }
+ function drawPlayer(){
+  if (playerImg.complete) {
+    ctx.drawImage(playerImg, player.x, player.y, player.w, player.h);
+  } else {
+    // fallback if the image hasn't loaded yet
+    ctx.fillStyle = '#4f46e5';
+    ctx.fillRect(player.x, player.y, player.w, player.h);
+  }
+}
+
+
+  function roundedRect(x,y,w,h,r){
+    ctx.beginPath();
+    ctx.moveTo(x+r, y);
+    ctx.arcTo(x+w, y, x+w, y+h, r);
+    ctx.arcTo(x+w, y+h, x, y+h, r);
+    ctx.arcTo(x, y+h, x, y, r);
+    ctx.arcTo(x, y, x+w, y, r);
+    ctx.closePath();
+  }
+
+  function drawHUD(){
+    ctx.fillStyle = '#6b7280';
+    ctx.font = '12px system-ui, -apple-system, Segoe UI, Roboto, Arial';
+    const score = Math.floor(state.score).toString().padStart(5,'0');
+    const hi = state.hiscore.toString().padStart(5,'0');
+    ctx.fillText(`HI ${hi}   ${score}`, canvas.width/(window.devicePixelRatio||1)-130, 20);
+    if(!state.playing && !state.gameOver){
+      ctx.fillStyle = '#9ca3af';
+      ctx.font = 'bold 16px system-ui, -apple-system, Segoe UI, Roboto, Arial';
+      ctx.fillText('Tap or press Space to start', 20, 28);
+    }
+    if(state.paused){
+      ctx.fillStyle = 'rgba(17,24,39,0.65)';
+      ctx.fillRect(0,0,canvas.width,canvas.height);
+      ctx.fillStyle = '#fff'; ctx.font = 'bold 22px system-ui, -apple-system, Segoe UI, Roboto, Arial';
+      centerText('Paused', 0);
+      ctx.font = '14px system-ui, -apple-system, Segoe UI, Roboto, Arial';
+      centerText('Press P to resume', 24);
+    }
+    if(state.gameOver){
+      ctx.fillStyle = 'rgba(0,0,0,0.55)';
+      ctx.fillRect(0,0,canvas.width,canvas.height);
+      ctx.fillStyle = '#fff'; ctx.font = 'bold 22px system-ui, -apple-system, Segoe UI, Roboto, Arial';
+      centerText('Game Over', 0);
+      ctx.font = '14px system-ui, -apple-system, Segoe UI, Roboto, Arial';
+      centerText('Press Space / Tap to restart', 24);
+    }
+  }
+  function centerText(text, dy){
+    const metrics = ctx.measureText(text);
+    const w = metrics.width;
+    ctx.fillText(text, (canvas.width/(window.devicePixelRatio||1)-w)/2, (canvas.height/(window.devicePixelRatio||1))/2 + dy);
+  }
+
+  // --- Main loop
+  function loop(){
+    requestAnimationFrame(loop);
+    // clear
+    ctx.clearRect(0,0,canvas.width,canvas.height);
+    // update
+    update();
+    // draw order
+    state.clouds.forEach(drawCloud);
+    drawGround();
+    state.obstacles.forEach(drawMushroom);
+    state.birds.forEach(drawBird);
+    drawPlayer();
+    drawHUD();
+  }
+  loop();
+
+  // Start idle scene
+  resetPlayer();
+})();
+</script>
+</body>
+</html>
